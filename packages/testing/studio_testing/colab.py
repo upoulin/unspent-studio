@@ -217,7 +217,11 @@ def make_provider(
     return ColabProvider(
         state,
         find_api=find_api,
-        cli=ColabCli(str(colab.home / "colab"), sessions_file=colab.home / "sessions.json"),
+        cli=ColabCli(
+            str(colab.home / "colab"),
+            sessions_file=colab.home / "sessions.json",
+            log_file=state / "colab-cli.log",
+        ),
         sleep=lambda seconds: time.sleep(min(seconds, 0.2)),
         ssh_user=getpass.getuser(),
         reconnect_seconds=8,

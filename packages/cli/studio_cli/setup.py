@@ -72,7 +72,7 @@ def connect_project(
     )
     if not yes and not typer.confirm("Continue?", default=True):
         return False
-    account = ColabCli().usage()
+    account = ColabCli(log_file=settings.state / "colab-cli.log").usage()
     RuntimeApi(project).enable()
     save_project(settings.state, project)
     console.print(f"Connected. Balance: {account.balance:g} units.")

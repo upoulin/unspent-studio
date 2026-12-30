@@ -7,10 +7,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from studio_colab import cli as cli_module
 from studio_colab import provider as provider_module
-from studio_colab.cli import ColabCli, Usage
+from studio_colab import tunnel as tunnel_module
+from studio_colab.cli import ColabCli, Usage, record_colab_log
 from studio_colab.estimates import Measurements, task_key
 from studio_colab.provider import ColabProvider, SessionRecord
+from studio_colab.tunnel import Tunnel
 from studio_core.compute.base import (
     ComputeError,
     ConnectionLostError,
@@ -758,3 +761,150 @@ def test_a_full_disk_does_not_end_the_lease_renewal(
     while len(attempts) < 2:
         assert time.monotonic() < deadline
         time.sleep(0.05)
+
+
+def test_raw_colab_cli_output_is_kept_out_of_errors_and_stored_privately(
+    colab: FakeColab, provider: ColabProvider, tmp_path: Path
+) -> None:
+    secret = "ya29.super-secret-token"
+    stdout_secret = "ya29.stdout-secret-token"
+    (colab.home / "colab").write_text(
+        f"#!/bin/sh\necho 'HTTP 500 Bearer {secret}' >&2\necho 'extra {stdout_secret}'\nexit 1\n"
+    )
+    account = provider.account()
+    assert not account.connected
+    assert secret not in (account.problem or "")
+    assert stdout_secret not in (account.problem or "")
+    assert "unspent doctor" in (account.problem or "")
+
+    with pytest.raises(ComputeError) as caught:
+        provider._cli.sessions()
+    assert secret not in str(caught.value)
+    assert stdout_secret not in str(caught.value)
+    assert "Details:" in caught.value.hint
+
+    with pytest.raises(ComputeError) as new_caught:
+        provider._cli.new("studio-x", Gpu.L4)
+    assert secret not in str(new_caught.value)
+    assert "Details:" in new_caught.value.hint
+
+    log = tmp_path / "state" / "colab-cli.log"
+    assert str(log) in caught.value.hint
+    saved = log.read_text()
+    assert secret in saved
+    assert stdout_secret in saved
+    assert log.stat().st_mode & 0o077 == 0
+
+    blocked = tmp_path / "not-a-dir"
+    blocked.write_text("file")
+    unwritable = ColabCli(str(colab.home / "colab"), log_file=blocked / "colab-cli.log")
+    with pytest.raises(ComputeError) as no_log_caught:
+        unwritable.sessions()
+    assert secret not in str(no_log_caught.value)
+    assert "Details:" not in no_log_caught.value.hint
+
+
+def test_colab_cli_log_keeps_consecutive_failures_and_stays_bounded(
+    colab: FakeColab, provider: ColabProvider, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    upload_secret = "ya29.upload-failure-token"
+    sessions_secret = "ya29.sessions-failure-token"
+    (colab.home / "colab").write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "upload" ]; then\n'
+        f"  echo 'upload Bearer {upload_secret}' >&2\n"
+        "else\n"
+        f"  echo 'sessions Bearer {sessions_secret}' >&2\n"
+        "fi\n"
+        "exit 1\n"
+    )
+    payload = tmp_path / "payload.py"
+    payload.write_text("print('hi')\n")
+
+    with pytest.raises(ComputeError) as upload_caught:
+        provider._cli.upload("studio-x", payload, "/content/payload.py")
+    with pytest.raises(ComputeError) as sessions_caught:
+        provider._cli.sessions()
+
+    log = tmp_path / "state" / "colab-cli.log"
+    assert upload_secret not in str(upload_caught.value)
+    assert sessions_secret not in str(sessions_caught.value)
+    assert str(log) in upload_caught.value.hint
+    assert str(log) in sessions_caught.value.hint
+
+    saved = log.read_text(encoding="utf-8")
+    assert "colab upload" in saved
+    assert upload_secret in saved
+    assert "colab sessions" in saved
+    assert sessions_secret in saved
+    assert log.stat().st_mode & 0o077 == 0
+
+    bounded_log = tmp_path / "state" / "bounded.log"
+    monkeypatch.setattr(cli_module, "_MAX_LOG_BYTES", 500)
+    monkeypatch.setattr(cli_module, "_MAX_ENTRY_BYTES", 200)
+    record_colab_log(bounded_log, "colab upload", "first-important-failure")
+    record_colab_log(bounded_log, "colab sessions", "noise-" + ("x" * 2000) + "-tail")
+    after_big = bounded_log.read_text(encoding="utf-8")
+    assert bounded_log.stat().st_size <= 500
+    assert "first-important-failure" in after_big
+    assert "colab sessions" in after_big
+    assert "-tail" in after_big
+
+    for index in range(10):
+        record_colab_log(bounded_log, "colab sessions", f"entry-{index}-" + ("y" * 80))
+    trimmed = bounded_log.read_text(encoding="utf-8")
+    assert bounded_log.stat().st_size <= 500
+    assert "entry-9-" in trimmed
+    assert "first-important-failure" not in trimmed
+    assert bounded_log.stat().st_mode & 0o077 == 0
+
+
+def test_tunnel_run_keeps_raw_ssh_output_out_of_errors_and_appends_to_private_log(
+    provider: ColabProvider, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = tmp_path / "state" / "colab-cli.log"
+    assert provider._log_file == log
+    earlier_secret = "ya29.earlier-upload-token"
+    stderr_secret = "ya29.ssh-proxy-stderr-token"
+    stdout_secret = "ya29.ssh-proxy-stdout-token"
+    record_colab_log(log, "colab upload", f"earlier Bearer {earlier_secret}")
+
+    def fake_run(*_: object, **__: object) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.CompletedProcess(
+            args=["ssh"],
+            returncode=255,
+            stdout=f"stdout {stdout_secret}\n".encode(),
+            stderr=f"colab ssh: Bearer {stderr_secret}\n".encode(),
+        )
+
+    monkeypatch.setattr(tunnel_module.subprocess, "run", fake_run)
+    tunnel = Tunnel("colab", "studio-1", tmp_path / "key", {}, log_file=log)
+    try:
+        with pytest.raises(ComputeError) as caught:
+            tunnel.run("echo hi")
+    finally:
+        tunnel.close()
+
+    assert caught.value.message == "A command failed on the VM."
+    assert stderr_secret not in str(caught.value)
+    assert stdout_secret not in str(caught.value)
+    assert "unspent doctor" in caught.value.hint
+    assert str(log) in caught.value.hint
+
+    saved = log.read_text(encoding="utf-8")
+    assert earlier_secret in saved
+    assert "colab ssh" in saved
+    assert stderr_secret in saved
+    assert stdout_secret in saved
+    assert log.stat().st_mode & 0o077 == 0
+
+    blocked = tmp_path / "not-a-dir"
+    blocked.write_text("file")
+    unwritable = Tunnel("colab", "studio-1", tmp_path / "key", {}, log_file=blocked / "ssh.log")
+    try:
+        with pytest.raises(ComputeError) as no_log_caught:
+            unwritable.run("echo hi")
+    finally:
+        unwritable.close()
+    assert stderr_secret not in str(no_log_caught.value)
+    assert "Details:" not in no_log_caught.value.hint

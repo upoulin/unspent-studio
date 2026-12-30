@@ -11,6 +11,10 @@ class VoiceEngine(Protocol):
         """Write the narration of `text` to `output` as a WAV file."""
         ...
 
+    def unload(self) -> None:
+        """Free the model's memory once any request in progress finishes."""
+        ...
+
     def close(self) -> None:
-        """Free the model's memory."""
+        """Stop the engine for shutdown, cutting any request in progress."""
         ...

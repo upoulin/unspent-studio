@@ -16,6 +16,8 @@ from studio_core.schema import (
     Project,
     ProjectSettings,
     SceneDraft,
+    Text,
+    Title,
     VoiceConfig,
 )
 from studio_core.store import LoadedProject
@@ -76,8 +78,8 @@ class ProjectSummary(BaseModel):
 
 
 class NewProject(BaseModel):
-    title: Annotated[str, Field(min_length=1, max_length=120)]
-    topic: Annotated[str, Field(max_length=2000)] = ""
+    title: Title
+    topic: Text = ""
     language: Language = Language.ENGLISH
     preset: PresetId = PresetId.CINEMATIC
 

@@ -262,3 +262,9 @@ def test_a_project_with_a_picture_model_in_each_scene_still_opens(
     path.write_text(json.dumps(data))
     assert store.load("tide-pools").project.scenes == current.scenes
     assert store.load("tide-pools").project.image_model is ImageModelChoice.FLUX2_KLEIN
+
+
+def test_a_failed_project_creation_leaves_no_empty_folder(store: ProjectStore) -> None:
+    with pytest.raises(ValueError):
+        store.create(lambda id_: Project(id=id_, title="   "), title="   ")
+    assert list(store.root.iterdir()) == []

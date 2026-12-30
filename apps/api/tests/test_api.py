@@ -262,3 +262,125 @@ def test_a_video_made_by_an_assistant_is_shown_live(client: TestClient, tmp_path
     assert event["video"]["error"] == "No GPU."
     assert client.get("/api/projects/tide-pools/video").json() == event["video"]
     assert client.post("/api/projects/tide-pools/video/cancel").status_code == 202
+
+
+def test_stored_job_and_video_errors_never_expose_raw_colab_output(
+    client: TestClient, tmp_path: Path
+) -> None:
+    client.post("/api/projects", json={"title": "Tide pools"})
+    project_dir = tmp_path / "projects" / "tide-pools"
+    secret = "ya29.leaked-token"
+    raw = f"`colab upload` failed: Bearer {secret}\nHTTP 500"
+
+    jobs_dir = project_dir / "jobs"
+    jobs_dir.mkdir()
+    (jobs_dir / "legacy1234.json").write_text(
+        json.dumps(
+            {
+                "id": "legacy1234",
+                "project_id": "tide-pools",
+                "kind": "keyframes",
+                "state": "failed",
+                "total": 1,
+                "message": "Failed",
+                "error": raw,
+                "started_at": "2026-12-28T00:00:00Z",
+            }
+        )
+    )
+    prod_dir = project_dir / "production"
+    prod_dir.mkdir()
+    (prod_dir / "latest.json").write_text(
+        json.dumps(
+            {
+                "state": "failed",
+                "message": "Failed",
+                "max_units": 5,
+                "error": raw,
+                "started_at": "2026-12-28T00:00:00Z",
+            }
+        )
+    )
+
+    [job] = client.get("/api/projects/tide-pools/jobs").json()
+    assert secret not in (job["error"] or "")
+    assert "`colab upload` failed." in (job["error"] or "")
+    assert secret not in (jobs_dir / "legacy1234.json").read_text()
+    scrubbed_stamp = (jobs_dir / "legacy1234.json").stat().st_ino
+    client.get("/api/projects/tide-pools/jobs")
+    assert (jobs_dir / "legacy1234.json").stat().st_ino == scrubbed_stamp
+
+    video = client.get("/api/projects/tide-pools/video").json()
+    assert secret not in (video["error"] or "")
+    assert "`colab upload` failed." in (video["error"] or "")
+    assert secret not in (prod_dir / "latest.json").read_text()
+
+
+def test_stored_vm_command_errors_never_expose_raw_ssh_output(
+    client: TestClient, tmp_path: Path
+) -> None:
+    client.post("/api/projects", json={"title": "Tide pools"})
+    project_dir = tmp_path / "projects" / "tide-pools"
+    secret = "ya29.ssh-leaked-token"
+    raw = f"A command failed on the VM: colab ssh Bearer {secret}\nConnection closed"
+
+    jobs_dir = project_dir / "jobs"
+    jobs_dir.mkdir()
+    (jobs_dir / "legacy5678.json").write_text(
+        json.dumps(
+            {
+                "id": "legacy5678",
+                "project_id": "tide-pools",
+                "kind": "keyframes",
+                "state": "failed",
+                "total": 1,
+                "message": "Failed",
+                "error": raw,
+                "started_at": "2026-12-28T00:00:00Z",
+            }
+        )
+    )
+    prod_dir = project_dir / "production"
+    prod_dir.mkdir()
+    (prod_dir / "latest.json").write_text(
+        json.dumps(
+            {
+                "state": "failed",
+                "message": "Failed",
+                "max_units": 5,
+                "error": raw,
+                "started_at": "2026-12-28T00:00:00Z",
+            }
+        )
+    )
+
+    [job] = client.get("/api/projects/tide-pools/jobs").json()
+    assert secret not in (job["error"] or "")
+    assert "A command failed on the VM." in (job["error"] or "")
+    assert "unspent doctor" in (job["error"] or "")
+    assert secret not in (jobs_dir / "legacy5678.json").read_text()
+    scrubbed_stamp = (jobs_dir / "legacy5678.json").stat().st_ino
+    client.get("/api/projects/tide-pools/jobs")
+    assert (jobs_dir / "legacy5678.json").stat().st_ino == scrubbed_stamp
+
+    video = client.get("/api/projects/tide-pools/video").json()
+    assert secret not in (video["error"] or "")
+    assert "A command failed on the VM." in (video["error"] or "")
+    assert "unspent doctor" in (video["error"] or "")
+    assert secret not in (prod_dir / "latest.json").read_text()
+
+
+def test_blank_titles_are_rejected_without_a_server_error(
+    client: TestClient, tmp_path: Path
+) -> None:
+    created = client.post("/api/projects", json={"title": "   "})
+    assert created.status_code == 422
+    assert client.get("/api/projects").json() == []
+    assert not (tmp_path / "projects").exists() or list((tmp_path / "projects").iterdir()) == []
+
+    project = client.post("/api/projects", json={"title": "Tide pools"}).json()
+    edited = client.patch(
+        "/api/projects/tide-pools",
+        json={"etag": project["etag"], "settings": {"title": "   "}},
+    )
+    assert edited.status_code == 422

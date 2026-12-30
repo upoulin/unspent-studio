@@ -9,6 +9,8 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstrai
 from studio_core.models import ImageModelChoice, VideoModel
 
 SCHEMA_VERSION: Literal[1] = 1
+MAX_TITLE_LENGTH = 120
+MAX_TEXT_LENGTH = 2000
 
 Slug = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")]
 SceneId = Annotated[str, StringConstraints(pattern=r"^s[0-9a-z]{1,15}$")]
@@ -16,7 +18,10 @@ RelativePath = Annotated[
     str, StringConstraints(pattern=r"^[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9_][A-Za-z0-9._-]*)*$")
 ]
 """Always inside the project folder: `project.json` can come from someone else."""
-Text = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]
+Title = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_TITLE_LENGTH)
+]
+Text = Annotated[str, StringConstraints(strip_whitespace=True, max_length=MAX_TEXT_LENGTH)]
 
 
 class Model(BaseModel):
@@ -128,7 +133,7 @@ class Project(Model):
     schema_version: Literal[1] = SCHEMA_VERSION
     revision: Annotated[int, Field(ge=0)] = 0
     id: Slug
-    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+    title: Title
     topic: Text = ""
     language: Language = Language.ENGLISH
     format: VideoFormat = Field(default_factory=VideoFormat)
@@ -190,9 +195,7 @@ class SceneDraft(Model):
 class ProjectSettings(Model):
     """Project fields that can be edited. Fields left out keep their value."""
 
-    title: Annotated[
-        str | None, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)
-    ] = None
+    title: Title | None = None
     topic: Text | None = None
     language: Language | None = None
     preset: PresetId | None = None

@@ -30,7 +30,7 @@ Words are timed by a small speech model. The text always comes from your script.
 Qwen3-TTS runs on your processor and needs about 4 GB of free memory. Kokoro voices are much faster.
 
 **Windows**
-Use WSL2 and run every command inside it. Keep the repository in the Linux file system, not under `/mnt/c`.
+Windows is not supported directly. [WSL2](https://learn.microsoft.com/windows/wsl/install) may work, but has not been tested: if you try it, run every command inside WSL2 and keep the repository in the Linux file system, not under `/mnt/c`.
 
 **Remove everything**
 Delete the repository, `~/.cache/unspent-studio` (speech models, FFmpeg) and `~/.local/state/unspent-studio` (SSH key, measurements). To remove the Google sign-in too, see [Sign in](colab.md#sign-in).

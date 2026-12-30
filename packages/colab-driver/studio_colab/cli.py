@@ -2,14 +2,18 @@
 
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
 from colab_cli.state import SessionState, StateStore
+from filelock import FileLock, Timeout
 from studio_core.compute.base import ComputeError, Gpu, GpuUnavailableError
 from studio_core.errors import MissingToolError
 
@@ -19,6 +23,11 @@ _NO_CAPACITY_SIGN = "Backend returned HTTP 503"
 _UNCERTAIN_SIGNS = ("Backend returned HTTP 50", "timed out")
 _QUICK_SECONDS = 90
 _ALLOCATE_SECONDS = 420
+_MAX_LOG_BYTES = 64 * 1024
+_MAX_ENTRY_BYTES = 16 * 1024
+_LOG_LOCK_SECONDS = 5
+_UTF8_CONTINUATION_MASK = 0xC0
+_UTF8_CONTINUATION = 0x80
 _ALLOCATE_ENVIRONMENT = {
     # The tool repeats a request that timed out. A refusal of the second one would then hide a VM
     # created by the first. With a single request, a refusal means that there is no VM.
@@ -74,15 +83,25 @@ def find_colab() -> str:
 
 
 class ColabCli:
-    def __init__(self, program: str | None = None, sessions_file: Path | None = None) -> None:
+    def __init__(
+        self,
+        program: str | None = None,
+        sessions_file: Path | None = None,
+        log_file: Path | None = None,
+    ) -> None:
         self._program = program
         self._sessions_file = sessions_file
+        self._log_file = log_file
 
     @property
     def program(self) -> str:
         if self._program is None:
             self._program = find_colab()
         return self._program
+
+    @property
+    def log_file(self) -> Path | None:
+        return self._log_file
 
     def usage(self) -> Usage:
         output = self._run(["usage"])
@@ -115,26 +134,30 @@ class ColabCli:
         return sessions
 
     def new(self, name: str, gpu: Gpu) -> None:
+        message = f"Colab has no {gpu} for this account right now."
+        hint = (
+            "Run `unspent connect` once to use the Colab API, which is more reliable. Do not "
+            "retry in a loop: Colab may block the account."
+        )
         try:
-            self._run(
+            result = self._execute(
                 ["new", "-s", name, "--gpu", gpu.value],
                 timeout=_ALLOCATE_SECONDS,
                 environment=_ALLOCATE_ENVIRONMENT,
             )
         except ColabCommandError as error:
-            message = f"Colab has no {gpu} for this account right now."
-            hint = (
-                "Run `unspent connect` once to use the Colab API, which is more reliable. Do not "
-                "retry in a loop: Colab may block the account."
-            )
-            if any(sign in error.message for sign in _REFUSED_SIGNS):
-                raise GpuUnavailableError(message, hint=hint) from error
-            if any(sign in error.message for sign in _UNCERTAIN_SIGNS):
-                is_shortage = _NO_CAPACITY_SIGN in error.message
-                raise UncertainAllocationError(
-                    message, hint=hint, is_shortage=is_shortage
-                ) from error
-            raise
+            raise UncertainAllocationError(message, hint=hint) from error
+        if result.returncode == 0:
+            return
+        detail = _output_detail(result)
+        if _needs_sign_in(detail):
+            raise _not_signed_in()
+        if any(sign in detail for sign in _REFUSED_SIGNS):
+            raise GpuUnavailableError(message, hint=hint)
+        if any(sign in detail for sign in _UNCERTAIN_SIGNS):
+            is_shortage = _NO_CAPACITY_SIGN in detail
+            raise UncertainAllocationError(message, hint=hint, is_shortage=is_shortage)
+        raise self._fail("new", detail)
 
     def adopt(self, name: str, session: Session) -> None:
         """Give a name to a session opened in the browser, so that every command can use it.
@@ -178,8 +201,23 @@ class ColabCli:
         timeout: float = _QUICK_SECONDS,
         environment: Mapping[str, str] | None = None,
     ) -> str:
+        result = self._execute(arguments, timeout=timeout, environment=environment)
+        if result.returncode == 0:
+            return result.stdout
+        detail = _output_detail(result)
+        if _needs_sign_in(detail):
+            raise _not_signed_in()
+        raise self._fail(arguments[0], detail)
+
+    def _execute(
+        self,
+        arguments: Sequence[str],
+        *,
+        timeout: float,
+        environment: Mapping[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
         try:
-            result = subprocess.run(
+            return subprocess.run(
                 [self.program, *arguments],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
@@ -190,17 +228,85 @@ class ColabCli:
                 start_new_session=True,
             )
         except subprocess.TimeoutExpired as error:
-            raise ColabCommandError(f"`colab {arguments[0]}` timed out.") from error
-        if result.returncode == 0:
-            return result.stdout
-        detail = (result.stderr or result.stdout).strip()
-        if _needs_sign_in(detail):
-            raise NotSignedInError(
-                "No Google account is connected to Colab.",
-                hint="Run `uv run unspent connect` in a terminal and follow the sign-in link.",
-            )
-        last_line = detail.splitlines()[-1] if detail else "no output"
-        raise ColabCommandError(f"`colab {arguments[0]}` failed: {detail[-600:] or last_line}")
+            raise ColabCommandError(
+                f"`colab {arguments[0]}` timed out.",
+                hint="Check your connection and try again.",
+            ) from error
+
+    def _fail(self, command: str, detail: str) -> ColabCommandError:
+        kept = record_colab_log(self._log_file, f"colab {command}", detail)
+        hint = "Check your connection and try again, or run `uv run unspent doctor`."
+        if kept is not None:
+            hint = f"{hint} Details: {kept}"
+        return ColabCommandError(f"`colab {command}` failed.", hint=hint)
+
+
+def record_colab_log(log_file: Path | None, source: str, detail: str) -> Path | None:
+    """Append tool output to a private, bounded log file (its output can hold tokens)."""
+    kept = log_file or _default_log_file()
+    temporary = kept.with_name(f".{kept.name}.{secrets.token_hex(6)}.tmp")
+    try:
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        lock = FileLock(kept.with_suffix(".lock"), timeout=_LOG_LOCK_SECONDS)
+        with lock:
+            previous = _read_tail(kept, _MAX_LOG_BYTES)
+            header = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {source}\n".encode()
+            body = (detail or "(no output)").encode("utf-8", errors="replace")
+            body_limit = max(1, min(_MAX_ENTRY_BYTES, _MAX_LOG_BYTES) - len(header) - 1)
+            entry = header + _trim_log(body, body_limit) + b"\n"
+            separator = b"\n" if previous and not previous.endswith(b"\n\n") else b""
+            content = _trim_log(previous + separator + entry, _MAX_LOG_BYTES)
+            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as file:
+                file.write(content)
+            temporary.replace(kept)
+    except (OSError, Timeout):
+        return None
+    finally:
+        with suppress(OSError):
+            temporary.unlink(missing_ok=True)
+    return kept
+
+
+def _read_tail(path: Path, limit: int) -> bytes:
+    try:
+        with path.open("rb") as file:
+            file.seek(0, os.SEEK_END)
+            size = file.tell()
+            file.seek(max(0, size - limit))
+            return file.read()
+    except FileNotFoundError:
+        return b""
+
+
+def _trim_log(data: bytes, limit: int) -> bytes:
+    if len(data) <= limit:
+        return data
+    tail = data[-limit:]
+    if b"\n" in tail:
+        after = tail.split(b"\n", 1)[1].lstrip(b"\n")
+        if after:
+            return after
+    while tail and (tail[0] & _UTF8_CONTINUATION_MASK) == _UTF8_CONTINUATION:
+        tail = tail[1:]
+    return tail
+
+
+def _output_detail(result: subprocess.CompletedProcess[str]) -> str:
+    return "\n".join(part for part in (result.stderr.strip(), result.stdout.strip()) if part)
+
+
+def _not_signed_in() -> NotSignedInError:
+    return NotSignedInError(
+        "No Google account is connected to Colab.",
+        hint="Run `uv run unspent connect` in a terminal and follow the sign-in link.",
+    )
+
+
+def _default_log_file() -> Path:
+    base = os.environ.get("XDG_STATE_HOME")
+    state = (Path(base) if base else Path.home() / ".local" / "state") / "unspent-studio"
+    return state / "colab-cli.log"
 
 
 def _needs_sign_in(output: str) -> bool:

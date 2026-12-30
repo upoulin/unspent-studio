@@ -115,14 +115,19 @@ class ProjectStore:
         number = 1
         while True:
             project_id = base if number == 1 else f"{base}-{number}"
+            folder = self.root / project_id
             try:
-                (self.root / project_id).mkdir()
+                folder.mkdir()
                 break
             except FileExistsError:
                 number += 1
-        project = build(project_id)
-        with self._locked(project_id) as folder:
-            self._write(folder, project, replacing=None)
+        try:
+            project = build(project_id)
+            with self._locked(project_id) as locked:
+                self._write(locked, project, replacing=None)
+        except BaseException:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
         return self.load(project_id)
 
     def load(self, project_id: str) -> LoadedProject:

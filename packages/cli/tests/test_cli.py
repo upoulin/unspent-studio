@@ -355,3 +355,17 @@ def test_the_first_start_explains_a_missing_curl(tmp_path: Path) -> None:
     )
     assert result.returncode == 1
     assert "needs curl" in result.stderr
+
+
+def test_blank_titles_are_refused_cleanly(tmp_path: Path) -> None:
+    output = run("new", "   ", code=1)
+    assert "title" in output.lower()
+    assert "Traceback" not in output
+    assert "No projects yet" in run("list")
+    assert not (tmp_path / "projects").exists() or list((tmp_path / "projects").iterdir()) == []
+
+    run("new", "Tide pools")
+    edit_output = run("settings", "tide-pools", "--title", "   ", code=1)
+    assert "title" in edit_output.lower()
+    assert "Traceback" not in edit_output
+    assert "Tide pools" in run("list")

@@ -32,8 +32,11 @@ class ToneVoice:
             file.setparams((1, 2, RATE, frames, "NONE", ""))
             file.writeframes(b"".join(struct.pack("<h", sample) for sample in samples))
 
-    def close(self) -> None:
+    def unload(self) -> None:
         self.loaded = False
+
+    def close(self) -> None:
+        self.unload()
 
 
 def hears_nothing(recording: Path, language: Language) -> list[Word]:

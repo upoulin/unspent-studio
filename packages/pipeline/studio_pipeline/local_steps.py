@@ -44,6 +44,7 @@ def record_narration(store: ProjectStore, engines: VoiceEngines, context: JobCon
         context.check_cancelled()
         context.report(f"Recording scene {scene.order}", progress=index / len(scenes))
         _set_voice_state(store, project_id, scene.id, AssetState.RUNNING)
+        context.check_cancelled()
         partial = partial_path(loaded.root, scene.id, "wav")
         try:
             engine.synthesize(
@@ -51,6 +52,7 @@ def record_narration(store: ProjectStore, engines: VoiceEngines, context: JobCon
             )
             seconds = probe(partial).seconds
         except StudioError as error:
+            context.check_cancelled()
             _set_voice_state(store, project_id, scene.id, AssetState.FAILED, str(error))
             raise
         fingerprint = voice_fingerprint(loaded.project, scene)

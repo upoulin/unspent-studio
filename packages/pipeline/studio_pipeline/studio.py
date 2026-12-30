@@ -22,6 +22,8 @@ from studio_core.rules import (
     review_keyframe,
 )
 from studio_core.schema import (
+    MAX_TEXT_LENGTH,
+    MAX_TITLE_LENGTH,
     Language,
     Music,
     PresetId,
@@ -114,6 +116,12 @@ class Studio:
         language: Language = Language.ENGLISH,
         preset: PresetId = PresetId.CINEMATIC,
     ) -> LoadedProject:
+        title = _check_title(title)
+        topic = topic.strip()
+        if len(topic) > MAX_TEXT_LENGTH:
+            raise StudioError(
+                "The topic is too long.", hint=f"Use {MAX_TEXT_LENGTH} characters or fewer."
+            )
         look = PRESETS[preset]
         voice = _default_voice(language, preset)
         return self.store.create(
@@ -315,7 +323,8 @@ class Studio:
 
         def work(context: JobContext) -> str:
             # A voice model takes gigabytes that encoding needs. It is loaded again on demand.
-            self._close_engines()
+            self._unload_engines()
+            context.check_cancelled()
             return assemble_short(self.store, self._transcriber, context)
 
         return self._launch(project_id, JobKind.ASSEMBLE, 1, work)
@@ -417,23 +426,30 @@ class Studio:
 
         Returns why, for each machine that could not be confirmed as stopped.
         """
-        for production in self._productions.values():
+        for production in list(self._productions.values()):
             production.request_cancel()
-        for thread in self._threads.values():
+        for thread in list(self._threads.values()):
             thread.cancel_if_running()
-        for production in self._productions.values():
+        self._close_engines()
+        for production in list(self._productions.values()):
             production.join()
-        for thread in self._threads.values():
+        for thread in list(self._threads.values()):
+            thread.cancel_if_running()
+            self._close_engines()
             thread.finish()
         self._stopper.shutdown()
         self._close_engines()
-        jobs = [thread.job for thread in self._threads.values()]
+        jobs = [thread.job for thread in list(self._threads.values())]
         problems = [
             job.error or job.message
             for job in jobs
             if job.session is not None and not job.session.stopped
         ]
         return [*problems, self._stop_problem] if self._stop_problem else problems
+
+    def _unload_engines(self) -> None:
+        for engine in self._engines.values():
+            engine.unload()
 
     def _close_engines(self) -> None:
         for engine in self._engines.values():
@@ -524,6 +540,17 @@ class Studio:
             yield
         finally:
             lock.release()
+
+
+def _check_title(title: str) -> str:
+    cleaned = title.strip()
+    if not cleaned:
+        raise StudioError("The title cannot be empty.", hint="Give the project a title.")
+    if len(cleaned) > MAX_TITLE_LENGTH:
+        raise StudioError(
+            "The title is too long.", hint=f"Use {MAX_TITLE_LENGTH} characters or fewer."
+        )
+    return cleaned
 
 
 def _default_voice(language: Language, preset: PresetId) -> str:

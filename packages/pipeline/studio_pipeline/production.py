@@ -12,6 +12,7 @@ import math
 import threading
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -20,7 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from filelock import FileLock, Timeout
-from pydantic import AwareDatetime, ConfigDict, Field, ValidationError
+from pydantic import AwareDatetime, ConfigDict, Field, ValidationError, field_validator
 from studio_core.compute.base import (
     ComputeProvider,
     ConnectionLostError,
@@ -38,7 +39,14 @@ from studio_core.store import write_atomic
 from studio_core.timing import SCENE_TAIL_SECONDS, longest_scene_seconds, plan_clip, scene_seconds
 
 from studio_pipeline.awake import kept_awake
-from studio_pipeline.jobs import Job, JobCancelled, JobState, MachineBusyError
+from studio_pipeline.jobs import (
+    Job,
+    JobCancelled,
+    JobState,
+    MachineBusyError,
+    has_raw_colab_error,
+    scrub_stored_error,
+)
 from studio_pipeline.quotes import Approval, RenderKind, build_tasks, default_gpu
 
 if TYPE_CHECKING:
@@ -182,6 +190,11 @@ class Production(Model):
     started_at: AwareDatetime = Field(default_factory=lambda: datetime.now(UTC))
     finished_at: AwareDatetime | None = None
 
+    @field_validator("error", mode="after")
+    @classmethod
+    def _scrub_error(cls, value: str | None) -> str | None:
+        return scrub_stored_error(value)
+
 
 class ProductionFiles:
     """The latest production of one project. Its lock is held for as long as it runs."""
@@ -196,12 +209,16 @@ class ProductionFiles:
 
     def read(self) -> Production | None:
         try:
-            production = Production.model_validate_json(self._record.read_bytes())
+            raw = self._record.read_bytes()
+            production = Production.model_validate_json(raw)
         except FileNotFoundError:
             return None
         except ValidationError:
             logger.warning("Ignoring an unreadable file: %s", self._record)
             return None
+        if has_raw_colab_error(raw):
+            with suppress(OSError):
+                self.save(production)
         if production.state is not ProductionState.RUNNING or self._is_locked():
             return production
         # Its process died. It may also have ended between the two looks above.

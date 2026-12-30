@@ -61,9 +61,12 @@ class KokoroEngine:
             )
         soundfile.write(output, samples, rate, subtype="PCM_16")
 
-    def close(self) -> None:
+    def unload(self) -> None:
         with self._lock:
             self._model = None
+
+    def close(self) -> None:
+        self.unload()
 
 
 def _espeak_language(language: Language, voice: str) -> str:

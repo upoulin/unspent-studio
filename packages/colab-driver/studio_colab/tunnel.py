@@ -13,6 +13,8 @@ from pathlib import Path
 
 from studio_core.compute.base import ComputeError
 
+from studio_colab.cli import record_colab_log
+
 _CONNECT_SECONDS = 60
 
 
@@ -38,9 +40,17 @@ def ensure_key(path: Path) -> Path:
 
 class Tunnel:
     def __init__(
-        self, colab: str, session: str, key: Path, forwards: dict[int, int], *, user: str = "root"
+        self,
+        colab: str,
+        session: str,
+        key: Path,
+        forwards: dict[int, int],
+        *,
+        user: str = "root",
+        log_file: Path | None = None,
     ) -> None:
         """`forwards` maps local ports to ports on the VM."""
+        self._log_file = log_file
         # Unix socket paths are limited to about 100 characters, so stay out of deep folders.
         self._folder = tempfile.TemporaryDirectory(prefix="studio-ssh-")
         self._control = Path(self._folder.name) / "control"
@@ -99,8 +109,16 @@ class Tunnel:
         """Run a shell command on the VM."""
         result = self._ssh([self._host, command], stdin=stdin)
         if result.returncode != 0:
-            detail = result.stderr.decode(errors="replace").strip()[-300:]
-            raise ComputeError(f"A command failed on the VM: {detail or result.returncode}")
+            stderr = result.stderr.decode(errors="replace").strip()
+            stdout = result.stdout.decode(errors="replace").strip()
+            detail = "\n".join(part for part in (stderr, stdout) if part)
+            kept = record_colab_log(
+                self._log_file, "colab ssh", detail or f"exit status {result.returncode}"
+            )
+            hint = "Check your connection and try again, or run `uv run unspent doctor`."
+            if kept is not None:
+                hint = f"{hint} Details: {kept}"
+            raise ComputeError("A command failed on the VM.", hint=hint)
         return result.stdout.decode(errors="replace")
 
     def close(self) -> None:

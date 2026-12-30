@@ -12,7 +12,7 @@ uv run unspent account    # shows your balance and running sessions
 
 ## Sign in
 
-The link opens the sign-in of Google's official `colab` tool, and gives a code to paste back. The studio never sees your password. The resulting token stays in the keyring of your system. When there is none, as on many Linux servers and in WSL2, it is kept in `~/.config/colab-cli/token.json`, readable only by you.
+The link opens the sign-in of Google's official `colab` tool, and gives a code to paste back. The studio never sees your password. The resulting token stays in the keyring of your system. When there is none, as on many Linux servers, it is kept in `~/.config/colab-cli/token.json`, readable only by you.
 
 Google's page asks for more than Colab alone: the tool requests access to your Google Cloud projects, to the Drive files it creates, and to your name and e-mail address. The studio needs the Colab and Google Cloud permissions, and uses the second one to list your projects and enable the Colab API. It does not use Drive.
 

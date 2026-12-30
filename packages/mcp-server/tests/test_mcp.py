@@ -382,3 +382,15 @@ def test_the_voice_and_its_speed_change_independently(studio: Studio) -> None:
     first, *others = asyncio.run(scenario())
     assert first[1] == 1.3
     assert others == [("am-michael", 1.3)] * 2
+
+
+def test_blank_title_is_refused(studio: Studio) -> None:
+    async def scenario() -> str:
+        async with connect(studio, None, "auto") as assistant:
+            return await assistant.refused("create_project", title="   ")
+
+    answer = asyncio.run(scenario())
+    assert "title" in answer.lower()
+    assert studio.store.ids() == []
+    projects = studio.settings.projects
+    assert not projects.exists() or list(projects.iterdir()) == []

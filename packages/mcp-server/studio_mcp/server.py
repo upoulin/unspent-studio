@@ -26,6 +26,8 @@ from studio_core.schema import (
     ProjectSettings,
     Review,
     SceneDraft,
+    Text,
+    Title,
 )
 from studio_pipeline.background import Launcher, Request, Work, begin
 from studio_pipeline.jobs import Job, JobState
@@ -123,8 +125,8 @@ def _add_project_tools(server: MCPServer, studio: Studio) -> None:
     @server.tool(annotations=_LOCAL)
     @_explained
     def create_project(
-        title: str,
-        topic: str = "",
+        title: Title,
+        topic: Text = "",
         language: Language = Language.ENGLISH,
         preset: PresetId = PresetId.CINEMATIC,
     ) -> ProjectView:

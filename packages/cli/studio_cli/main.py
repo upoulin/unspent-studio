@@ -23,6 +23,7 @@ from studio_core.compute.base import Gpu
 from studio_core.errors import StudioError
 from studio_core.models import ImageModelChoice
 from studio_core.schema import (
+    MAX_TITLE_LENGTH,
     AssetState,
     CaptionStyle,
     Language,
@@ -182,13 +183,23 @@ def settings(
     """Change the voice, look or other settings. Only affected files are made again."""
     with open_studio() as studio:
         loaded = studio.store.load(project_id)
-        changes = ProjectSettings(
-            title=title,
-            language=language,
-            preset=preset,
-            image_model=image_model,
-            captions=captions,
-        )
+        try:
+            changes = ProjectSettings(
+                title=title,
+                language=language,
+                preset=preset,
+                image_model=image_model,
+                captions=captions,
+            )
+        except ValidationError as error:
+            problem = error.errors()[0]
+            field = ".".join(str(part) for part in problem["loc"])
+            hint = (
+                f"Give the project a non-empty title of at most {MAX_TITLE_LENGTH} characters."
+                if field == "title"
+                else ""
+            )
+            raise StudioError(f"Invalid {field}: {problem['msg']}.", hint=hint) from error
         if voice is not None or speed is not None:
             changes.voice = studio.adjust_voice(loaded.project.voice, voice, speed)
         studio.edit(project_id, loaded.etag, settings=changes)

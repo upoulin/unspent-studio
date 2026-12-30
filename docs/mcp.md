@@ -4,7 +4,7 @@
 
 Run `./start.sh` once first, to connect your account.
 
-**From the studio**: choose **Connect an AI** at the top of any page. It gives the command for Claude Code and Codex, a link that adds the studio to Cursor or VS Code, and the configuration for other clients, with the right folder already filled in. On Windows, the assistant must run inside WSL2 too.
+**From the studio**: choose **Connect an AI** at the top of any page. It gives the command for Claude Code and Codex, a link that adds the studio to Cursor or VS Code, and the configuration for other clients, with the right folder already filled in. Windows is not supported directly; if you try it through WSL2 (untested), the assistant must run inside WSL2 too.
 
 **Claude Code, without any command**: open the repository folder and accept the `unspent-studio` server. It is declared in [`.mcp.json`](../.mcp.json).
 

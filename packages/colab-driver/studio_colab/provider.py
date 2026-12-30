@@ -114,7 +114,9 @@ class ColabProvider:
         reconnect_seconds: float = 180,
         renew_seconds: float = _RENEW_SECONDS,
     ) -> None:
-        self._cli = cli or ColabCli()
+        default_log = state_folder / "colab-cli.log"
+        self._cli = cli or ColabCli(log_file=default_log)
+        self._log_file = self._cli.log_file or default_log
         self._find_api = find_api
         self._sleep = sleep
         self._ssh_user = ssh_user
@@ -495,6 +497,7 @@ class ColabProvider:
             ensure_key(self._key_path),
             {comfy_port: COMFY_PORT, watchdog_port: WATCHDOG_PORT},
             user=self._ssh_user,
+            log_file=self._log_file,
         )
         self._tunnel.open()
         self._comfy = Comfy(f"http://127.0.0.1:{comfy_port}")

@@ -4,16 +4,19 @@ A job runs in a thread of the process that started it. That process holds a lock
 long as it runs. A job that claims to run while its lock is free belongs to a dead process.
 """
 
+import json
 import logging
+import re
 import secrets
 import threading
 from collections.abc import Callable
+from contextlib import suppress
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 
 from filelock import FileLock
-from pydantic import AwareDatetime, ConfigDict, Field
+from pydantic import AwareDatetime, ConfigDict, Field, field_validator
 from studio_core.compute.base import Gpu
 from studio_core.errors import NotFoundError, NotReadyError, StudioError
 from studio_core.schema import Model
@@ -24,6 +27,29 @@ from studio_pipeline.awake import kept_awake
 logger = logging.getLogger(__name__)
 
 _START_SECONDS = 1.0
+_RAW_COLAB_ERROR = re.compile(r"`colab ([a-z-]+)` failed: .*", re.DOTALL)
+_RAW_VM_COMMAND_ERROR = re.compile(r"A command failed on the VM: .*", re.DOTALL)
+_COLAB_RECOVERY_HINT = "Check your connection and try again, or run `uv run unspent doctor`."
+
+
+def has_raw_colab_error(data: bytes) -> bool:
+    """Whether a stored file still holds raw `colab` or SSH output in its `error` field."""
+    try:
+        record: object = json.loads(data)
+    except ValueError:
+        return False
+    error = record.get("error") if isinstance(record, dict) else None
+    return isinstance(error, str) and bool(
+        _RAW_COLAB_ERROR.search(error) or _RAW_VM_COMMAND_ERROR.search(error)
+    )
+
+
+def scrub_stored_error(error: str | None) -> str | None:
+    """Drop raw `colab` or SSH output left in job files by earlier versions."""
+    if error is None:
+        return None
+    cleaned = _RAW_COLAB_ERROR.sub(rf"`colab \1` failed. {_COLAB_RECOVERY_HINT}", error)
+    return _RAW_VM_COMMAND_ERROR.sub(f"A command failed on the VM. {_COLAB_RECOVERY_HINT}", cleaned)
 
 
 class JobKind(StrEnum):
@@ -74,6 +100,11 @@ class Job(_Record):
     started_at: AwareDatetime = Field(default_factory=lambda: datetime.now(UTC))
     finished_at: AwareDatetime | None = None
 
+    @field_validator("error", mode="after")
+    @classmethod
+    def _scrub_error(cls, value: str | None) -> str | None:
+        return scrub_stored_error(value)
+
 
 class MachineBusyError(NotReadyError):
     """Another batch holds the machine."""
@@ -96,12 +127,20 @@ class JobFiles:
         path = self._path(job_id)
         if not job_id.isalnum() or not path.is_file():
             raise NotFoundError(f"There is no job '{job_id}' in this project.")
-        return Job.model_validate_json(path.read_bytes())
+        return self._read(path)
 
     def list(self) -> list[Job]:
         """Newest first."""
-        jobs = [Job.model_validate_json(p.read_bytes()) for p in self._folder.glob("*.json")]
+        jobs = [self._read(path) for path in self._folder.glob("*.json")]
         return sorted(jobs, key=lambda job: (job.started_at, job.id), reverse=True)
+
+    def _read(self, path: Path) -> Job:
+        raw = path.read_bytes()
+        job = Job.model_validate_json(raw)
+        if has_raw_colab_error(raw):
+            with suppress(OSError):
+                self.save(job)
+        return job
 
     def lock(self, job_id: str) -> FileLock:
         self._folder.mkdir(parents=True, exist_ok=True)
