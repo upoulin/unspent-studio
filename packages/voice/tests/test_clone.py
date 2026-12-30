@@ -96,8 +96,7 @@ for _ in sys.stdin:
 def test_close_force_kills_a_worker_that_ignores_sigterm(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, parent_exits: bool
 ) -> None:
-    if hasattr(clone_module, "_STOP_TIMEOUT_SECONDS"):
-        monkeypatch.setattr(clone_module, "_STOP_TIMEOUT_SECONDS", 0.3)
+    monkeypatch.setattr(clone_module, "_STOP_TIMEOUT_SECONDS", 0.3)
     child_file = tmp_path / "stubborn-child.pid"
     parent_sigterm = (
         "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))"
@@ -300,3 +299,18 @@ for _ in sys.stdin:
             if process.poll() is None:
                 process.kill()
                 process.wait()
+
+
+def test_ask_after_close_does_not_start_a_new_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = _install_worker(
+        tmp_path,
+        monkeypatch,
+        "import json, sys\nfor _ in sys.stdin:\n    print(json.dumps({}), flush=True)\n",
+    )
+    engine = CloneEngine(VoiceLibrary(tmp_path / "voices"))
+    engine.close()
+    with pytest.raises(StudioError, match="stopped"):
+        engine._ask({"text": "late"})
+    assert started == []

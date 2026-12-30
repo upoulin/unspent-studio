@@ -41,6 +41,7 @@ class CloneEngine:
         self._library = library
         self._process: subprocess.Popen[str] | None = None
         self._finalizer: weakref.finalize[Any, Any] | None = None
+        self._closed = False
         self._request_lock = threading.Lock()
         self._process_lock = threading.Lock()
 
@@ -101,6 +102,8 @@ class CloneEngine:
     def _running_process(self) -> subprocess.Popen[str]:
         stale: subprocess.Popen[str] | None = None
         with self._process_lock:
+            if self._closed:
+                raise StudioError("Voice cloning was stopped.")
             if self._process is not None and self._process.poll() is None:
                 return self._process
             stale, self._process = self._process, None
@@ -110,6 +113,8 @@ class CloneEngine:
         if shutil.which("uv") is None:
             raise MissingToolError("Voice cloning needs uv.", hint="See https://docs.astral.sh/uv/")
         with self._process_lock:
+            if self._closed:
+                raise StudioError("Voice cloning was stopped.")
             process = subprocess.Popen(
                 ["uv", "run", "--quiet", "--no-project", "--script", str(WORKER)],
                 stdin=subprocess.PIPE,
@@ -126,7 +131,12 @@ class CloneEngine:
             self._stop_running()
 
     def close(self) -> None:
-        self._stop_running()
+        with self._process_lock:
+            self._closed = True
+            process, self._process = self._process, None
+            self._detach_finalizer()
+        if process is not None:
+            _stop_process(process)
 
     def _stop_running(self) -> None:
         with self._process_lock:

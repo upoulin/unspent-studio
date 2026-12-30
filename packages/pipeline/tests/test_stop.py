@@ -145,14 +145,7 @@ def test_closing_the_studio_stops_a_voice_cloning_job_promptly(
     monkeypatch.setattr(clone_module.subprocess, "Popen", fake_popen)
 
     settings = Settings(tmp_path, tmp_path / "state", ProviderId.SIMULATED)
-    voices = VoiceLibrary(settings.voices)
-    folder = settings.voices / "me-123456"
-    folder.mkdir(parents=True)
-    voice = ClonedVoice(
-        id="me-123456", name="Me", language=Language.ENGLISH, transcript="Hi.", consent="yes"
-    )
-    (folder / "voice.json").write_text(voice.model_dump_json(), encoding="utf-8")
-    (folder / "sample.wav").write_bytes(b"")
+    voices, voice = _add_cloned_voice(settings)
 
     studio = Studio(settings, FakeProvider(), {VoiceEngineId.CLONE: CloneEngine(voices)})
     created = studio.create_project("Cloned voice")
