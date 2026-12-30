@@ -11,6 +11,9 @@ GPUs are not guaranteed, even on a paid plan, and an L4 can be missing too. This
 **"The VM did not answer" or "The watchdog did not start"**
 Two new Colab machines in a row could not be used, or your limits did not allow a second one. They were released, and used a few minutes of units. Run the step again. The message gives the file with the details. It can hold access tokens: read it before you share it.
 
+**"`colab ...` failed" or "A command failed on the VM"**
+The message points to `colab-cli.log` inside your state folder (`~/.local/state/unspent-studio`) for the raw command output. It can hold access tokens: read it before you share it.
+
 **"The work changed since this cost was approved"**
 Someone edited the storyboard after the estimate. Ask for a new one.
 
@@ -33,7 +36,7 @@ Qwen3-TTS runs on your processor and needs about 4 GB of free memory. Kokoro voi
 Windows is not supported directly. [WSL2](https://learn.microsoft.com/windows/wsl/install) may work, but has not been tested: if you try it, run every command inside WSL2 and keep the repository in the Linux file system, not under `/mnt/c`.
 
 **Remove everything**
-Delete the repository, `~/.cache/unspent-studio` (speech models, FFmpeg) and `~/.local/state/unspent-studio` (SSH key, measurements). To remove the Google sign-in too, see [Sign in](colab.md#sign-in).
+Delete the repository, `~/.cache/unspent-studio` (speech models, FFmpeg) and `~/.local/state/unspent-studio` (SSH key, measurements, logs). To remove the Google sign-in too, see [Sign in](colab.md#sign-in).
 
 **Google does not accept the sign-in**
 Run `uv run unspent connect --sign-in`, tick every permission and copy the whole code.
